@@ -428,8 +428,8 @@ Rien n'est écrit tant que le Mac ne joint pas le robot. Dans l'ordre :
 
 - **Revenir à la version précédente de Toque** (une mise à jour ne convient pas) : le robot
   n'installe jamais une version plus ancienne. On republie donc le code de la version qui
-  marchait sous un numéro plus grand, par exemple la 1.0.11 sous le nom 1.0.14 (la 1.0.13 est prise) : branche partie de
-  l'étiquette `v1.0.11`, seuls `versionCode` et `versionName` changent dans
+  marchait sous un numéro plus grand, par exemple la 1.0.13 sous le nom 1.0.15 une fois la 1.0.14 publiée (toujours un numéro au-dessus de la dernière) : branche partie de
+  l'étiquette de cette version (`v1.0.13`), seuls `versionCode` et `versionName` changent dans
   `app/build.gradle.kts`, fusion dans `main`, et la publication part toute seule. Ensuite, sur le
   robot : Réglages › Mises à jour (un toucher). Si Toque ne démarre plus : depuis le Mac,
   `bash tools/setup/toque-setup.sh update --ip <IP du robot>` (câble et étape `wifi` d'abord si

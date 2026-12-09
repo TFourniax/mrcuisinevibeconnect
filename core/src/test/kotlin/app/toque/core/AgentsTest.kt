@@ -87,6 +87,50 @@ class AgentsTest {
         assertEquals("1 t'attend · 1 en cours · 1 terminé", Agents.summary(shown, at))
     }
 
+    @Test fun taskAndLiveStepFromFoyer() {
+        val body = """[{"agent":"claude","session_key":"s","location":"cloud","state":"working",
+          "title":"UI Monsieur cuisine façon Foyer","project":"life-app, mrcuisinevibeconnect","who":"Thomas",
+          "task":"Ajoute l'étape en direct","activity":"Lance les tests du cœur",
+          "state_since":"2026-11-25T17:50:00+00:00","updated_at":"2026-11-25T17:59:30+00:00"}]"""
+        val r = Agents.parse(body).single()
+        assertEquals("Ajoute l'étape en direct", r.task)
+        assertEquals("Lance les tests du cœur", r.activity)
+        assertEquals(r, Agents.decode(Agents.encode(listOf(r))).single())
+        // Une copie gardée par la 1.0.13 (sans tâche ni étape) se relit.
+        val old = Agents.decode("""[{"agent":"codex","session_key":"x","state":"done","title":"T","since":1,"updated":2}]""").single()
+        assertEquals("", old.task)
+        assertEquals("", old.activity)
+    }
+
+    @Test fun whatTheCardSaysNow() {
+        val base = run(Agents.WORKING, 5 * min, 1 * min).copy(title = "UI Monsieur cuisine", task = "Ajoute l'étape", activity = "Lance les tests")
+        // En cours : l'étape ; le titre de la session pour le contexte.
+        assertEquals("Lance les tests", Agents.nowLine(base, now))
+        assertEquals("UI Monsieur cuisine", Agents.contextLine(base, now))
+        // Silencieux : l'étape ne veut plus rien dire, on garde la demande.
+        assertEquals("Ajoute l'étape", Agents.nowLine(base.copy(updated = now - 45 * min), now))
+        // T'attend : la question posée.
+        val asked = base.copy(state = Agents.WAITING, activity = "Je fusionne ?")
+        assertEquals("Je fusionne ?", Agents.nowLine(asked, now))
+        // Terminé : la dernière demande.
+        assertEquals("Ajoute l'étape", Agents.nowLine(base.copy(state = Agents.DONE, activity = ""), now))
+        // Sans tâche ni étape (Hermès, un ancien reporter) : le titre seul, une fois.
+        val plain = base.copy(task = "", activity = "", title = "Courses")
+        assertEquals("", Agents.nowLine(plain, now))
+        assertEquals("Courses", Agents.contextLine(plain, now))
+        // Un titre identique à la ligne du moment n'est pas répété.
+        assertEquals("", Agents.contextLine(base.copy(title = "Lance les tests"), now))
+    }
+
+    @Test fun projectFitsTheLine() {
+        assertEquals("", Agents.projectLabel(""))
+        assertEquals("life-app", Agents.projectLabel("life-app"))
+        assertEquals("api + web", Agents.projectLabel("api, web"))
+        assertEquals("life-app +1", Agents.projectLabel("life-app, mrcuisinevibeconnect"))
+        assertEquals("alpha-repository +3", Agents.projectLabel("alpha-repository, beta-repository, gamma-repository, +1"))
+        assertEquals("a +2", Agents.projectLabel("a, b, c", room = 4))
+    }
+
     @Test fun showsTheUrgentFirstAndForgetsOldEnds() {
         val runs = listOf(
             run(Agents.DONE, 1 * hour, session = "fini"),

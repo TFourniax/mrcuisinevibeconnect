@@ -138,15 +138,23 @@ strings = {
 M = 60_000
 agents = [
     {"agent": "codex", "session_key": "thread-1", "location": "local", "state": "waiting",
-     "title": "Revue du lecteur de relevés", "project": "life-app", "who": "", "since": now_ms - 4 * M, "updated": now_ms - 4 * M},
+     "title": "Revue du lecteur de relevés", "project": "life-app", "who": "",
+     "task": "Relis le lecteur de relevés bancaires", "activity": "On garde la colonne Solde dans l'export ?",
+     "since": now_ms - 4 * M, "updated": now_ms - 4 * M},
     {"agent": "claude", "session_key": "cse_1", "location": "cloud", "state": "working",
-     "title": "Statut des agents sur le robot", "project": "mrcuisinevibeconnect", "who": "", "since": now_ms - 18 * M, "updated": now_ms - 1 * M},
+     "title": "UI Monsieur cuisine façon Foyer", "project": "life-app, mrcuisinevibeconnect", "who": "",
+     "task": "Ajoute l'étape en direct sur le robot", "activity": "Lance les tests du cœur",
+     "since": now_ms - 18 * M, "updated": now_ms - 1 * M},
     {"agent": "hermes", "session_key": "telegram", "location": "", "state": "done",
-     "title": "Liste de courses de la semaine", "project": "", "who": "", "since": now_ms - 25 * M, "updated": now_ms - 25 * M},
+     "title": "Liste de courses de la semaine", "project": "", "who": "", "task": "", "activity": "",
+     "since": now_ms - 25 * M, "updated": now_ms - 25 * M},
     {"agent": "harness", "session_key": "photos", "location": "local", "state": "working",
-     "title": "Sauvegarde des photos", "project": "", "who": "", "since": now_ms - 120 * M, "updated": now_ms - 50 * M},
+     "title": "Sauvegarde des photos", "project": "", "who": "", "task": "", "activity": "",
+     "since": now_ms - 120 * M, "updated": now_ms - 50 * M},
     {"agent": "claude", "session_key": "local-2", "location": "local", "state": "done",
-     "title": "Correctif du minuteur", "project": "life-app", "who": "", "since": now_ms - 190 * M, "updated": now_ms - 190 * M},
+     "title": "Minuteur des programmes", "project": "life-app", "who": "",
+     "task": "Corrige le minuteur des œufs", "activity": "",
+     "since": now_ms - 190 * M, "updated": now_ms - 190 * M},
 ]
 strings["agentsCache"] = json.dumps(agents, ensure_ascii=False, separators=(",", ":"))
 

@@ -12,6 +12,7 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import app.toque.core.foyer.AgentRun
 import app.toque.core.foyer.Agents
 import app.toque.core.i18n.tr
@@ -31,6 +32,12 @@ class AgentsCard(private val a: MainActivity) {
     private val card = Ui.card(a, 24f, cardColor)
     private val summary = Ui.text(a, "", 14f, Ui.TEXT2)
     private val list = Ui.vertical(a)
+    /** La liste défile si elle dépasse la hauteur de l'écran (trois lignes par agent). */
+    private val scroller = object : ScrollView(a) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(Ui.u(390), View.MeasureSpec.AT_MOST))
+        }
+    }
     private val footer = Ui.text(a, "", 13f, Ui.TEXT3)
 
     fun show() {
@@ -45,7 +52,9 @@ class AgentsCard(private val a: MainActivity) {
         head.addView(Ui.iconButton(a, Icon.Kind.CLOSE, tr("Fermer"), Ui.Style.SECONDARY, 44, 20) { a.closeOverlay() },
             LinearLayout.LayoutParams(Ui.u(44), Ui.u(44)))
         card.addView(head)
-        card.addView(list, Ui.lp(t = 8, r = 8))
+        scroller.isVerticalScrollBarEnabled = false
+        scroller.addView(list)
+        card.addView(scroller, Ui.lp(t = 8, r = 8))
         card.addView(footer, Ui.lp(t = 10))
         update()
         a.showPopover(card, 470) { watch.opened(false) }
@@ -109,19 +118,30 @@ class AgentsCard(private val a: MainActivity) {
         val middle = Ui.vertical(a)
         val first = Ui.horizontal(a, Gravity.CENTER_VERTICAL)
         first.addView(Ui.text(a, Agents.name(r.agent), 17f, Ui.TEXT, Ui.BOLD), LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP))
-        val project = listOf(r.project, r.who.takeIf { showWho }.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · ")
+        val project = listOf(Agents.projectLabel(r.project), r.who.takeIf { showWho }.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · ")
         if (project.isNotEmpty()) {
             first.addView(Ui.ellipsize(Ui.text(a, "·  $project", 15f, Ui.TEXT2, Ui.MEDIUM)),
                 LinearLayout.LayoutParams(0, Ui.WRAP, 1f).apply { leftMargin = Ui.u(8) })
         }
         middle.addView(first)
-        if (r.title.isNotEmpty()) {
-            val t = Ui.text(a, r.title, 14f, Ui.TEXT2)
+        // Le titre de la session pour le contexte, puis ce qui se passe maintenant : l'étape en
+        // cours, la question posée (entre guillemets) ou la dernière demande.
+        val context = Agents.contextLine(r, now)
+        if (context.isNotEmpty()) {
+            val c = Ui.text(a, context, 14f, Ui.TEXT2)
+            c.maxLines = 1
+            c.ellipsize = TextUtils.TruncateAt.END
+            middle.addView(c, Ui.lp(t = 2))
+        }
+        val nowLine = Agents.nowLine(r, now)
+        if (nowLine.isNotEmpty()) {
+            val asked = r.state == Agents.WAITING && r.activity.isNotEmpty()
+            val t = Ui.text(a, if (asked) "« $nowLine »" else nowLine, 14f, if (asked) color else Ui.TEXT2)
             // Montserrat n'a pas d'italique embarquée : Android penche la police régulière.
             t.setTypeface(Ui.REGULAR, Typeface.ITALIC)
             t.maxLines = 1
             t.ellipsize = TextUtils.TruncateAt.END
-            middle.addView(t, Ui.lp(t = 3))
+            middle.addView(t, Ui.lp(t = 2))
         }
         row.addView(middle, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
 

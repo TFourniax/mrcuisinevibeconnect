@@ -73,9 +73,13 @@ A small terminal icon in the top bar shows what the household's AI agents are do
 Codex, Hermès, a home-made harness…, local or in the cloud), so whoever cooks knows whether one
 waits for an answer or has finished. Hidden when no agent has reported for 36 hours; its dot is
 orange when an agent waits for you (or an error not seen yet), green when one has finished since
-the card was last opened, blue while some run. A tap opens a small card under the icon (one line
-per agent: the agent, its project, the task, then its state and for how long; the one waiting
-first; six at most); a tap beside it, its cross (also with the knob), or Back close it. The icon
+the card was last opened, blue while some run. A tap opens a small card under the icon (the one
+waiting first; six at most, scrolling past ~390 units). Each line since 1.0.14: a status sign,
+the agent in bold, its project ("life-app +1" when several repositories don't fit), the session's
+title for context, then what happens now in italic: the live step while it works ("Lance les
+tests du cœur"), the question it stopped on while it waits (in quotes, in the waiting colour),
+else the latest request; on the right the state and for how long. A tap beside it, its cross
+(also with the knob), or Back close it. The icon
 itself is touch only: the knob passes it by, as in 1.0.12.
 
 - Agents report to Foyer's database, not to the robot (see Foyer's `docs/agents.md`): each session

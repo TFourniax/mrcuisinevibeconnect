@@ -24,6 +24,10 @@ data class AgentRun(
     val since: Long,
     /** Dernière nouvelle de l'agent. */
     val updated: Long,
+    /** La dernière demande faite à l'agent (le titre est celui de la session, pour le contexte). */
+    val task: String = "",
+    /** Ce que l'agent fait en ce moment, ou la question sur laquelle il s'est arrêté. */
+    val activity: String = "",
 )
 
 /**
@@ -67,6 +71,7 @@ object Agents {
         linkedMapOf<String, Any?>(
             "agent" to r.agent, "session_key" to r.session, "location" to r.location, "state" to r.state,
             "title" to r.title, "project" to r.project, "who" to r.who, "since" to r.since, "updated" to r.updated,
+            "task" to r.task, "activity" to r.activity,
         )
     })
 
@@ -94,6 +99,8 @@ object Agents {
             state = state,
             title = clean(m.str("title"), 120),
             project = clean(m.str("project"), 60),
+            task = clean(m.str("task"), 160),
+            activity = clean(m.str("activity"), 120),
             who = clean(m.str("who"), 30),
             since = minOf(since, updated),
             updated = updated,
@@ -209,6 +216,39 @@ object Agents {
         "cursor" -> "Cursor"
         "aider" -> "Aider"
         else -> agent.replace('-', ' ').replace('_', ' ').trim().replaceFirstChar { it.uppercaseChar() }
+    }
+
+    /**
+     * Le projet tel qu'il tient sur la ligne : « life-app », « life-app + toque », ou « life-app +1 »
+     * quand plusieurs dépôts ne tiennent pas (le reporter les envoie séparés par des virgules, les
+     * derniers parfois résumés en « +N »).
+     */
+    fun projectLabel(project: String, room: Int = 26): String {
+        val parts = project.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return ""
+        val names = parts.filterNot { it.matches(Regex("\\+\\d+")) }
+        val extra = parts.mapNotNull { Regex("\\+(\\d+)").matchEntire(it)?.groupValues?.get(1)?.toIntOrNull() }.sum()
+        if (names.isEmpty()) return ""
+        val total = names.size + extra
+        if (total == 1) return names[0]
+        val all = names.joinToString(" + ")
+        return if (extra == 0 && all.length <= room) all else names[0] + " +" + (total - 1)
+    }
+
+    /**
+     * Ce qui se passe maintenant : l'étape en cours (agent qui tourne), la question posée (agent
+     * qui t'attend), sinon la dernière demande.
+     */
+    fun nowLine(r: AgentRun, now: Long): String = when {
+        r.state == WORKING && !stale(r, now) && r.activity.isNotEmpty() -> r.activity
+        r.state == WAITING && r.activity.isNotEmpty() -> r.activity
+        else -> r.task
+    }
+
+    /** Le titre de la session, pour le contexte, s'il dit autre chose que la ligne du moment. */
+    fun contextLine(r: AgentRun, now: Long): String {
+        val line = nowLine(r, now)
+        return if (r.title.isNotEmpty() && !r.title.equals(line, ignoreCase = true)) r.title else ""
     }
 
     /** Le mot de l'état. */

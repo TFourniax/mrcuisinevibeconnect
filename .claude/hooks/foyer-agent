@@ -2,8 +2,8 @@
 """
 foyer-agent: tells Foyer (and the kitchen robot) what an AI agent is doing.
 
-    foyer-agent [STATE] [--agent NAME] [--session KEY] [--title TITLE] [--project PROJECT]
-                [--link https://…] [--location local|cloud]
+    foyer-agent [STATE] [--agent NAME] [--session KEY] [--title TITLE] [--task TASK]
+                [--activity STEP] [--project PROJECT] [--link https://…] [--location local|cloud]
     foyer-agent --check            # sends a test report and prints Foyer's answer
     (--session auto: one key per machine or container, for agents without a session id)
 
@@ -15,12 +15,17 @@ returns at once, sends from a detached process (5 s at most), never fails, print
 
 The person's Foyer link (Réglages › Mes raccourcis): FOYER_AGENT_TOKEN, else the file
 ~/.config/foyer/agent-token (the whole link or its last part). Without a link nothing is sent,
-unless FOYER_AGENT_REPORT=1: a cloud environment whose proxy adds the x-foyer-agent-token header
-itself (a network secret for the database host).
+unless FOYER_AGENT_REPORT=1 or the file /usr/local/lib/foyer-agent/report exists: a cloud
+environment whose proxy adds the x-foyer-agent-token header itself (a network secret for the
+database host); its setup script writes that file.
 
-Only the state, a short title (the session's title, else the first line of the request;
-FOYER_AGENT_TITLES=0 sends none), the project's name and a cloud session's link leave the machine,
-never the work itself. Python 3 only (curl when present), macOS and Linux.
+What leaves the machine: the state; three short texts (the session's title for context, read from
+Claude Code's transcript; the task, the first line of the latest request; the live step, from the
+tool about to run and its description, or the question the turn ends with; FOYER_AGENT_TITLES=0
+sends none of them); the project's name (the session's repositories) and a cloud session's link.
+Never a command, a file's content or the work itself. A new state, task or title goes at once, a
+new live step at most every 15 s per session (the last one always arrives). Python 3 only (curl
+when present), macOS and Linux.
 """
 import hashlib
 import json
@@ -59,6 +64,11 @@ EVENTS = {
 WAITING_NOTIFICATIONS = {"permission_prompt", "elicitation_dialog", "agent_needs_input"}
 
 HEARTBEAT_S = 300
+THROTTLE_S = 15
+TAIL_BYTES = 256 * 1024
+# Written by a cloud environment's setup script: report without a link of one's own (the
+# environment's proxy adds it), like FOYER_AGENT_REPORT=1.
+MARKER = "/usr/local/lib/foyer-agent/report"
 
 
 def token():
@@ -77,7 +87,7 @@ def token():
 
 def args_of(argv):
     out = {"state": None, "agent": None, "session": None, "title": None, "project": None,
-           "link": None, "location": None, "check": False, "notify": None}
+           "link": None, "location": None, "task": None, "activity": None, "check": False, "notify": None}
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -100,24 +110,6 @@ def first_line(text, limit=80):
         if line:
             return line[:limit]
     return ""
-
-
-def project_of(cwd):
-    cwd = cwd or os.getcwd()
-    try:
-        top = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True,
-                             text=True, timeout=2).stdout.strip()
-    except Exception:
-        top = ""
-    # A cloud session outside a repository (several repositories, or none): no project, rather
-    # than the name of the folder that holds them.
-    if not top and os.environ.get("CLAUDE_CODE_REMOTE") == "true":
-        return ""
-    path = (top or cwd).rstrip("/")
-    # An agent started from the home folder (Hermes, a harness) has no project: never the login name.
-    if not path or path == os.path.expanduser("~").rstrip("/"):
-        return ""
-    return os.path.basename(path)[:60]
 
 
 def cloud_link():
@@ -157,11 +149,7 @@ def cache_dir():
 def remembered(agent, session):
     name = hashlib.sha1(f"{agent}\0{session}".encode()).hexdigest()[:20] + ".json"
     path = os.path.join(cache_dir(), name)
-    try:
-        with open(path, encoding="utf-8") as f:
-            return path, json.load(f)
-    except Exception:
-        return path, {}
+    return path, read_memo(path)
 
 
 def send(body, tok):
@@ -197,18 +185,182 @@ def detach():
     return False
 
 
+def enabled(tok):
+    return bool(tok) or os.environ.get("FOYER_AGENT_REPORT") == "1" or os.path.exists(MARKER)
+
+
+def tail_lines(path):
+    """The transcript's last lines, newest first (only its end is read: it can weigh tens of MB)."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            f.seek(max(0, size - TAIL_BYTES))
+            chunk = f.read()
+    except (OSError, TypeError, ValueError):
+        return []
+    lines = chunk.split(b"\n")
+    if size > TAIL_BYTES:
+        lines = lines[1:]  # the first one is cut
+    return list(reversed(lines))
+
+
+def session_title(path):
+    """The title Claude Code gives the session ("UI Monsieur cuisine façon Foyer"), for context."""
+    for raw in tail_lines(path):
+        if b"-title" not in raw:
+            continue
+        try:
+            d = json.loads(raw)
+        except ValueError:
+            continue
+        for key in ("customTitle", "aiTitle", "title"):
+            if isinstance(d.get(key), str) and d[key].strip():
+                return first_line(d[key], 120)
+    return ""
+
+
+def last_assistant_text(data):
+    text = data.get("last_assistant_message")
+    if isinstance(text, str) and text.strip():
+        return text
+    for raw in tail_lines(data.get("transcript_path") or ""):
+        if b'"assistant"' not in raw:
+            continue
+        try:
+            d = json.loads(raw)
+        except ValueError:
+            continue
+        if d.get("type") != "assistant":
+            continue
+        content = (d.get("message") or {}).get("content")
+        if isinstance(content, str):
+            parts = [content]
+        elif isinstance(content, list):
+            parts = [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"]
+        else:
+            parts = []
+        text = "\n".join(p for p in parts if p)
+        if text.strip():
+            return text
+    return ""
+
+
+def final_question(text):
+    """The question the agent ends its turn with ("Je fusionne ?"), or ""."""
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text or "") if p.strip()]
+    for para in reversed(paragraphs):
+        lines = [l.strip() for l in para.splitlines() if l.strip()]
+        # A list of sources or links after the question does not count.
+        if para.lower().startswith("sources") or all(re.match(r"^[-*] \[", l) for l in lines):
+            continue
+        if para.startswith("```"):
+            return ""
+        clean = " ".join(re.sub(r"[*_`#>]+", "", para).split())
+        if "?" not in clean:
+            return ""
+        asked = [x for x in re.split(r"(?<=[.!?…])\s+", clean) if "?" in x]
+        return (asked[-1] if asked else clean)[:120]
+    return ""
+
+
+def activity_from(tool, ti):
+    """What the agent is about to do, from the tool and what it says of it."""
+    ti = ti if isinstance(ti, dict) else {}
+    desc = first_line(ti.get("description"), 120)
+    tool = str(tool or "")
+    def base(p):
+        return os.path.basename(str(p or "").rstrip("/"))
+    if tool in ("Bash", "PowerShell", "Agent", "Task") and desc:
+        return desc
+    if tool in ("Bash", "PowerShell"):
+        return "Lance une commande"
+    if tool in ("Edit", "MultiEdit", "NotebookEdit") and base(ti.get("file_path") or ti.get("notebook_path")):
+        return "Modifie " + base(ti.get("file_path") or ti.get("notebook_path"))
+    if tool == "Write" and base(ti.get("file_path")):
+        return "Écrit " + base(ti.get("file_path"))
+    if tool == "Read" and base(ti.get("file_path")):
+        return "Lit " + base(ti.get("file_path"))
+    if tool == "Grep" and ti.get("pattern"):
+        return "Cherche « " + first_line(ti.get("pattern"), 40) + " »"
+    if tool == "WebSearch" and ti.get("query"):
+        return "Cherche sur le web : " + first_line(ti.get("query"), 80)
+    if tool == "WebFetch" and ti.get("url"):
+        return "Lit " + (re.sub(r"^https?://", "", str(ti["url"])).split("/", 1)[0])
+    if tool.startswith("mcp__"):
+        parts = tool.split("__")
+        if len(parts) >= 3:
+            return parts[1].replace("_", " ") + " : " + parts[2].replace("_", " ")
+    return desc or None
+
+
+def repos_label(names):
+    """"life-app, mrcuisinevibeconnect", or "a, b, +3" past 60 characters (the robot shortens it)."""
+    shown = []
+    for i, name in enumerate(names):
+        rest = len(names) - i - 1
+        if len(", ".join(shown + [name]) + (", +%d" % rest if rest else "")) > 60:
+            break
+        shown.append(name)
+    if not shown:
+        return (names[0][:50] + ", +%d" % (len(names) - 1)) if names else ""
+    left = len(names) - len(shown)
+    return ", ".join(shown) + (", +%d" % left if left else "")
+
+
+def project_of(cwd):
+    cwd = cwd or os.getcwd()
+    try:
+        top = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True,
+                             text=True, timeout=2).stdout.strip()
+    except Exception:
+        top = ""
+    remote = os.environ.get("CLAUDE_CODE_REMOTE") == "true"
+    if not top and remote:
+        # A cloud session with several repositories: their names; with none: no project, rather
+        # than the name of the folder that holds them.
+        try:
+            names = sorted(n for n in os.listdir(cwd) if os.path.isdir(os.path.join(cwd, n, ".git")))
+        except OSError:
+            names = []
+        return repos_label(names)
+    path = (top or cwd).rstrip("/")
+    # An agent started from the home folder (Hermes, a harness) has no project: never the login name.
+    if not path or path == os.path.expanduser("~").rstrip("/"):
+        return ""
+    return os.path.basename(path)[:60]
+
+
+def read_memo(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            memo = json.load(f)
+        return memo if isinstance(memo, dict) else {}
+    except Exception:
+        return {}
+
+
+def write_memo(path, memo):
+    try:
+        tmp = "%s.%d" % (path, os.getpid())
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(memo, f)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
 def main():
     opts = args_of(sys.argv[1:])
     tok = token()
     if opts["check"]:
-        if not tok and os.environ.get("FOYER_AGENT_REPORT") != "1":
+        if not enabled(tok):
             print("Aucun lien : mets-le dans ~/.config/foyer/agent-token (ou FOYER_AGENT_TOKEN).")
             return
         print("Foyer répond :", send({"p_agent": "test", "p_session": "check", "p_state": "done",
                                       "p_title": "Essai de foyer-agent"}, tok))
         send({"p_agent": "test", "p_session": "check", "p_state": "idle"}, tok)
         return
-    if not tok and os.environ.get("FOYER_AGENT_REPORT") != "1":
+    if not enabled(tok):
         return
 
     # What the agent gives: hook JSON on stdin, or Codex's notify JSON.
@@ -229,6 +381,7 @@ def main():
 
     event = data.get("hook_event_name") or data.get("event") or data.get("hook") or ""
     state = opts["state"]
+    question = ""
     if not state:
         if data.get("type") == "agent-turn-complete":
             state = "done"
@@ -236,9 +389,15 @@ def main():
             state = "waiting" if data.get("notification_type") in WAITING_NOTIFICATIONS else None
         else:
             state = EVENTS.get(event)
-        # Claude Code: the answer is over but background tasks still run.
-        if event == "Stop" and data.get("background_tasks"):
-            state = "working"
+        if event == "Stop":
+            if data.get("background_tasks"):
+                # Claude Code: the answer is over but background tasks still run.
+                state = "working"
+            else:
+                # The turn ends on a question: the agent waits for an answer.
+                question = final_question(last_assistant_text(data))
+                if question:
+                    state = "waiting"
     if state not in STATES:
         return
 
@@ -251,50 +410,91 @@ def main():
                or os.environ.get("CLAUDE_CODE_REMOTE_SESSION_ID") or "main")
     session = auto_session() if session == "auto" else str(session)[:100]
 
-    titles = os.environ.get("FOYER_AGENT_TITLES", "1") != "0"
     path, memo = remembered(agent, session)
-    title = opts["title"]
-    if not title and titles:
-        title = first_line(data.get("session_title"))
-        if not title and not memo.get("title"):
-            prompt = data.get("prompt") or data.get("user_message")
-            if not prompt and isinstance(data.get("input-messages"), list) and data["input-messages"]:
-                prompt = data["input-messages"][0]
-            line = first_line(prompt)
-            # System messages ("<task-notification>…") and short replies ("ok") make no title.
-            if len(line) >= 12 and not line.startswith("<"):
-                title = line
-    title = title or memo.get("title") or ""
+    latest = memo.get("pending") or memo.get("sent") or {}
+    texts = os.environ.get("FOYER_AGENT_TITLES", "1") != "0"
 
-    now = time.time()
-    if (memo.get("state") == state and memo.get("title", "") == title
-            and now - memo.get("at", 0) < HEARTBEAT_S):
-        return
-    if detach():
-        return
+    # Title (context), task (the latest request) and live step.
+    title = task = activity = None
+    if texts:
+        title = opts["title"] or first_line(data.get("session_title"), 120) or None
+        if not title and event in ("UserPromptSubmit", "Stop", "SessionStart") or (not title and "title" not in latest):
+            title = session_title(data.get("transcript_path")) or None
+        if not title:
+            title = latest.get("title")
+        prompt = data.get("prompt") or data.get("user_message")
+        if not prompt and isinstance(data.get("input-messages"), list) and data["input-messages"]:
+            prompt = data["input-messages"][-1]
+        line = first_line(prompt, 160)
+        # System messages ("<task-notification>…") and short replies ("ok") are not a task.
+        task = opts["task"] or (line if len(line) >= 12 and not line.startswith("<") else None) or latest.get("task")
+        if opts["activity"] is not None:
+            activity = opts["activity"] or None
+        elif event == "PreToolUse":
+            activity = activity_from(data.get("tool_name"), data.get("tool_input")) or latest.get("activity")
+        elif event == "PostToolUse":
+            activity = latest.get("activity")
+        elif state == "waiting" and event == "Notification":
+            activity = "Attend ta permission" if data.get("notification_type") == "permission_prompt" else "Te pose une question"
+        elif question:
+            activity = question
 
     remote = os.environ.get("CLAUDE_CODE_REMOTE") == "true"
     location = opts["location"] or os.environ.get("FOYER_AGENT_LOCATION") or ("cloud" if remote else "local")
+    desired = {
+        "state": state,
+        "title": title,
+        "task": task,
+        "activity": activity,
+        # An explicit --project "" means no project (Hermes); without the option, the session's
+        # repositories (the folder it started in, steadier than the current one).
+        "project": opts["project"] if opts["project"] is not None
+        else latest.get("project") if "project" in latest and event not in ("UserPromptSubmit", "SessionStart")
+        else project_of(os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd")),
+        "link": opts["link"] or (cloud_link() if remote else None),
+        "location": location if location in ("local", "cloud") else None,
+    }
+
+    now = time.time()
+    sent = memo.get("sent") or {}
+    sent_at = memo.get("sent_at", 0)
+    # A delayed report waits at most 15 s; one left behind (container stopped) blocks nothing.
+    in_flight = bool(memo.get("pending")) and now - memo.get("pending_at", 0) < THROTTLE_S + 30
+    if desired == latest and (in_flight or (desired == sent and now - sent_at < HEARTBEAT_S)):
+        return
+    # A new state, task, title or project goes at once; a new live step at most every 15 s
+    # (the last one always arrives, a little late).
+    urgent = any(desired.get(k) != sent.get(k) for k in ("state", "title", "task", "project"))
+    delay = 0 if urgent or now - sent_at >= THROTTLE_S else THROTTLE_S - (now - sent_at)
+    seq = memo.get("seq", 0) + 1
+    memo.update(pending=desired, pending_at=now, seq=seq)
+    write_memo(path, memo)
+    if detach():
+        return
+    if delay:
+        time.sleep(delay)
+        if read_memo(path).get("seq") != seq:
+            return  # a newer report took over
     body = {
         "p_agent": agent,
         "p_session": session,
-        "p_state": state,
-        "p_title": title or None,
-        # An explicit --project "" means no project (Hermes); without the option, the folder's repository.
-        "p_project": opts["project"] if opts["project"] is not None
-        else project_of(data.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR")),
-        "p_link": opts["link"] or (cloud_link() if remote else None),
-        "p_location": location if location in ("local", "cloud") else None,
+        "p_state": desired["state"],
+        "p_title": desired["title"],
+        "p_project": desired["project"],
+        "p_link": desired["link"],
+        "p_location": desired["location"],
+        "p_task": desired["task"],
+        "p_activity": desired["activity"],
     }
     try:
         answer = send(body, tok)
     except Exception as e:
         answer = "error " + type(e).__name__
-    try:
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump({"state": state, "title": title, "at": now, "answer": answer[:80]}, f)
-    except OSError:
-        pass
+    memo = read_memo(path)
+    memo.update(sent=desired, sent_at=time.time(), answer=answer[:80])
+    if memo.get("seq") == seq:
+        memo.pop("pending", None)
+    write_memo(path, memo)
     if os.environ.get("FOYER_AGENT_DEBUG"):
         print(state, "→", answer)
     # Now and then: sessions quiet for 3 days are forgotten.
